@@ -2343,33 +2343,6 @@ The End of All Music`;
                         </>
                       )}
                     </button>
-
-                    {shippedCount > 0 && (
-                      <button 
-                        onClick={() => {
-                          if (confirm(`Reset all ${shippedCount} subscribers back to UNSHIPPED for ${fmt(selectedMonth)}?`)) {
-                            bulkToggleShip(activeSubs.map(s => s.id), false);
-                          }
-                        }}
-                        style={{ 
-                          background: "#fee2e2", 
-                          color: "var(--red)", 
-                          border: "1px solid #fecaca", 
-                          borderRadius: 6, 
-                          padding: "6px 12px", 
-                          fontSize: 11, 
-                          cursor: "pointer", 
-                          display: "flex", 
-                          alignItems: "center", 
-                          gap: 6, 
-                          fontFamily: "var(--font-mono)",
-                          fontWeight: 600 
-                        }}
-                        title="Uncheck all subscribers for this month"
-                      >
-                        <RefreshCw size={12} /> Unship All ({shippedCount})
-                      </button>
-                    )}
                   </div>
                 </div>
                 <div className="filter-bar">
@@ -3466,6 +3439,28 @@ The End of All Music`;
                     )}
                   </div>
                 )}
+              </div>
+
+              <div style={{ marginTop: 16, marginBottom: 20, padding: 16, background: "#fef2f2", borderRadius: 8, border: "1px solid #fecaca" }}>
+                <strong style={{ fontSize: 13, color: "#991b1b" }}>⚠️ Danger Zone</strong>
+                <p style={{ fontSize: 12, color: "#b91c1c", margin: "6px 0 12px" }}>
+                  Unchecks <strong>every</strong> subscriber marked shipped for {fmt(selectedMonth)} ({shippedCount} right now).
+                  Only use this to start a month over. If it's a mistake, restore from Daily Backups above.
+                </p>
+                <button
+                  type="button"
+                  className="submit-btn"
+                  disabled={shippedCount === 0}
+                  style={{ width: 'auto', padding: '8px 16px', fontSize: 11, background: 'var(--red)' }}
+                  onClick={() => {
+                    const typed = prompt(`This will uncheck all ${shippedCount} shipped subscribers for ${fmt(selectedMonth)}.\n\nType UNSHIP to confirm.`);
+                    if (typed?.trim().toUpperCase() === 'UNSHIP') {
+                      bulkToggleShip(activeSubs.map(s => s.id), false);
+                    }
+                  }}
+                >
+                  Unship All for {fmt(selectedMonth)} ({shippedCount})
+                </button>
               </div>
 
               <SupabaseMigration />
