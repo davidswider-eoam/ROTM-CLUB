@@ -597,6 +597,14 @@ function App() {
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, []);
 
+  // Center the selected month in the month strip (scrolls only the strip, never the page)
+  const monthScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = monthScrollRef.current;
+    const btn = box?.querySelector<HTMLElement>('.month-btn.active');
+    if (box && btn) box.scrollLeft = btn.offsetLeft - box.clientWidth / 2 + btn.clientWidth / 2;
+  }, [selectedMonth, activeTab, dbMonths.length]);
+
   // ── Daily backup of shipped status (kept 14 days, stored in app_config) ──
   const [snapshotKeys, setSnapshotKeys] = useState<string[]>([]);
   const [restoreKey, setRestoreKey] = useState('');
@@ -2014,42 +2022,41 @@ The End of All Music`;
       </div>
 
       {/* NAV */}
-      <nav className="nav" style={{ height: 64 }}>
-        <div className="nav-logo" style={{ height: 64, padding: "0 16px", display: "flex", alignItems: "center", gap: "12px", borderRight: "1px solid var(--border)" }}>
-          <img src={logo} alt="End of All Music" style={{ height: 48, width: 'auto' }} />
-          <div style={{ fontWeight: 800, fontSize: "14px", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text3)", whiteSpace: "nowrap" }}>
-            Record of the Month Club
-          </div>
+      <nav className="nav">
+        <div className="nav-logo">
+          <img src={logo} alt="End of All Music" />
+          <div className="nav-title">Record of the<br />Month Club</div>
         </div>
+        <div className="nav-tabs">
         {[
-          { key: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={14} /> },
-          { key: 'attention', label: 'Attention', icon: (
-            <div style={{ position: 'relative' }}>
-              <AlertTriangle size={14} />
+          { key: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={15} /> },
+          { key: 'attention', label: 'Action Center', icon: (
+            <div style={{ position: 'relative', display: 'flex' }}>
+              <AlertTriangle size={15} />
               {subscribers.filter(s => isActiveForMonth(s, selectedMonth) && (s.flag || s.monthly_notes?.[selectedMonth] || isLapsingThisMonth(s, selectedMonth))).length > 0 && (
                 <div style={{ position: 'absolute', top: -4, right: -4, width: 8, height: 8, background: 'var(--red)', borderRadius: '50%', border: '2px solid var(--surface)' }} />
               )}
             </div>
           ) },
-          { key: 'incoming', label: 'Incoming', icon: <Inbox size={14} /> },
-          { key: 'catalog', label: 'Catalog', icon: <Disc size={14} /> },
-          { key: 'history', label: 'History', icon: <HistoryIcon size={14} /> },
-          { key: 'contacts', label: 'Contacts', icon: <Contact size={14} /> },
-          { key: 'howto', label: 'How-To Guide', icon: <HelpCircle size={14} /> },
-          { key: 'add', label: '+ Add Sub', icon: <Plus size={14} /> },
+          { key: 'incoming', label: 'Incoming', icon: <Inbox size={15} /> },
+          { key: 'catalog', label: 'Catalog', icon: <Disc size={15} /> },
+          { key: 'history', label: 'History', icon: <HistoryIcon size={15} /> },
+          { key: 'contacts', label: 'Contacts', icon: <Contact size={15} /> },
+          { key: 'howto', label: 'How-To', icon: <HelpCircle size={15} /> },
+          { key: 'add', label: 'Add Sub', icon: <Plus size={15} /> },
           { key: 'settings', label: '', icon: <Settings size={16} /> }
         ].map(({ key, label, icon }) => (
           <button 
             key={key} 
             className={cn("nav-tab", activeTab === key && "active")} 
-            style={{ height: 64, minWidth: key === 'settings' ? 64 : 'auto' }}
             onClick={() => setActiveTab(key as Tab)}
             title={key === 'settings' ? 'Settings' : label}
           >
-            {icon} {label}
+            {icon}{label && <span>{label}</span>}
           </button>
         ))}
-        <div className="nav-search" style={{ position: "relative", height: 64 }}>
+        </div>
+        <div className="nav-search" style={{ position: "relative" }}>
           <Search size={14} strokeWidth={2.5} color="#555" />
           <input 
             ref={searchRef} 
@@ -2081,27 +2088,29 @@ The End of All Music`;
         </div>
       </nav>
 
-      <div className="content" style={{ height: "calc(100vh - 64px - 27px)" }}>
+      <div className="content">
         {/* ── DASHBOARD ── */}
         {activeTab === "dashboard" && (
           <>
             <div className="month-bar">
-              {dbMonths.map(mo => (
-                <button 
-                  key={mo} 
-                  className={cn("month-btn", selectedMonth === mo && "active", mo === getCurrentMonth() && "current-month")} 
-                  onClick={() => setSelectedMonth(mo)}
-                >
-                  {fmt(mo)}
+              <div className="month-scroll" ref={monthScrollRef}>
+                {dbMonths.map(mo => (
+                  <button 
+                    key={mo} 
+                    className={cn("month-btn", selectedMonth === mo && "active", mo === getCurrentMonth() && "current-month")} 
+                    onClick={() => setSelectedMonth(mo)}
+                  >
+                    {fmt(mo)}
+                  </button>
+                ))}
+                <button className="month-btn month-add" onClick={addMonth} title="Add New Month">
+                  <Plus size={14} />
                 </button>
-              ))}
-              <button className="month-btn" onClick={addMonth} title="Add New Month">
-                <Plus size={14} />
-              </button>
+              </div>
               {catalogData[m] && (
-                <div className="album-pill">
-                  <Disc size={12} strokeWidth={2} />
-                  <strong>{catalogData[m].artist}</strong>&nbsp;—&nbsp;{catalogData[m].album}
+                <div className="album-pill" title={`${catalogData[m].artist} — ${catalogData[m].album}`}>
+                  <Disc size={14} strokeWidth={2} />
+                  <span><strong>{catalogData[m].artist}</strong> — {catalogData[m].album}</span>
                 </div>
               )}
             </div>
@@ -2177,7 +2186,7 @@ The End of All Music`;
                   </div>
                   <div className="progress-label">{shippedCount} of {totalToShip} shipped</div>
                   
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div className="toolbar">
                     <button 
                       onClick={exportCleanBatch}
                       disabled={isExportingPirateShip}
