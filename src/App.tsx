@@ -597,13 +597,11 @@ function App() {
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, []);
 
-  // Center the selected month in the month strip (scrolls only the strip, never the page)
+  // Newest months are first, so keep the strip scrolled to the start (scrolls only the strip, never the page)
   const monthScrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const box = monthScrollRef.current;
-    const btn = box?.querySelector<HTMLElement>('.month-btn.active');
-    if (box && btn) box.scrollLeft = btn.offsetLeft - box.clientWidth / 2 + btn.clientWidth / 2;
-  }, [selectedMonth, activeTab, dbMonths.length]);
+    if (monthScrollRef.current) monthScrollRef.current.scrollLeft = 0;
+  }, [activeTab, dbMonths.length]);
 
   // ── Daily backup of shipped status (kept 14 days, stored in app_config) ──
   const [snapshotKeys, setSnapshotKeys] = useState<string[]>([]);
@@ -2094,7 +2092,10 @@ The End of All Music`;
           <>
             <div className="month-bar">
               <div className="month-scroll" ref={monthScrollRef}>
-                {dbMonths.map(mo => (
+                <button className="month-btn month-add" onClick={addMonth} title="Add New Month">
+                  <Plus size={14} />
+                </button>
+                {[...dbMonths].reverse().map(mo => (
                   <button 
                     key={mo} 
                     className={cn("month-btn", selectedMonth === mo && "active", mo === getCurrentMonth() && "current-month")} 
@@ -2103,9 +2104,6 @@ The End of All Music`;
                     {fmt(mo)}
                   </button>
                 ))}
-                <button className="month-btn month-add" onClick={addMonth} title="Add New Month">
-                  <Plus size={14} />
-                </button>
               </div>
               {catalogData[m] && (
                 <div className="album-pill" title={`${catalogData[m].artist} — ${catalogData[m].album}`}>
