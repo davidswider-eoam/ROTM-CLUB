@@ -18,6 +18,18 @@ export interface Subscriber {
   signupDate?: string; // YYYY-MM-DD
   shipped_months?: string[]; // Array of YYYY-MM strings
   monthly_notes?: Record<string, string>; // Month-specific notes {"YYYY-MM": "Note"}
+  tracking?: Record<string, string>; // Tracking numbers {"YYYY-MM": "9400..."}
+  address_override?: AddressOverride | null; // Used instead of the BigCommerce address when set
+}
+
+export interface AddressOverride {
+  name: string;
+  street1: string;
+  street2?: string;
+  city: string;
+  state: string;
+  zip: string;
+  country?: string;
 }
 
 export interface CatalogEntry {

@@ -505,7 +505,9 @@ function App() {
         flag: s.is_flagged,
         signupDate: s.signup_date,
         shipped_months: s.shipped_months || [],
-        monthly_notes: s.monthly_notes || {}
+        monthly_notes: s.monthly_notes || {},
+        tracking: s.tracking || {},
+        address_override: s.address_override || null
       })));
     }
 
@@ -796,6 +798,128 @@ The End of All Music`;
   const copyText = async (text: string, label: string) => {
     await navigator.clipboard.writeText(text);
     alert(`Copied ${label} to clipboard.`);
+  };
+
+  // ── Pirate Ship results import ──
+  // Reads the CSV Pirate Ship gives you after buying labels, matches each row to a
+  // subscriber, shows a preview, and only then marks them shipped + saves tracking.
+  type PSMatch = { sub: Subscriber; tracking: string; via: 'order' | 'name' };
+  const [psImport, setPsImport] = useState<{ matches: PSMatch[]; unmatched: string[]; month: string } | null>(null);
+  const [isApplyingPs, setIsApplyingPs] = useState(false);
+  const psFileRef = useRef<HTMLInputElement>(null);
+
+  const parseCsv = (text: string): string[][] => {
+    const rows: string[][] = [];
+    let row: string[] = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+        else if (c === '"') q = false;
+        else cell += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') {
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        row.push(cell); cell = '';
+        if (row.some(v => v.trim() !== '')) rows.push(row);
+        row = [];
+      } else cell += c;
+    }
+    row.push(cell);
+    if (row.some(v => v.trim() !== '')) rows.push(row);
+    return rows;
+  };
+
+  const normName = (n: string) => (n || '').toLowerCase().replace(/[^a-z]/g, '');
+
+  const handlePirateShipFile = async (file: File) => {
+    const rows = parseCsv(await file.text());
+    if (rows.length < 2) { alert("That file looks empty."); return; }
+
+    const headers = rows[0].map(h => h.toLowerCase().trim());
+    const col = (re: RegExp) => headers.findIndex(h => re.test(h));
+    const trackCol = col(/tracking/);
+    const orderCol = col(/order|reference/);
+    const nameCol = col(/^(recipient|name|to name|ship to name|full name)/);
+
+    if (trackCol < 0) {
+      alert("Couldn't find a Tracking column in that file. Make sure you exported the shipments AFTER buying labels in Pirate Ship.");
+      return;
+    }
+
+    const month = selectedMonth;
+    const candidates = subscribers.filter(s => isActiveForMonth(s, month) && s.delivery === 'ship');
+    const byOrder = new Map(candidates.map(s => [(s.order || '').replace('#', '').trim(), s]));
+    const used = new Set<string>();
+    const matches: PSMatch[] = [];
+    const unmatched: string[] = [];
+
+    rows.slice(1).forEach(r => {
+      const tracking = (r[trackCol] || '').trim();
+      if (!tracking) return;
+      const orderVal = orderCol >= 0 ? (r[orderCol] || '').replace('#', '').trim() : '';
+      const nameVal = nameCol >= 0 ? (r[nameCol] || '').trim() : '';
+
+      let sub = orderVal ? byOrder.get(orderVal) : undefined;
+      let via: 'order' | 'name' = 'order';
+      if (!sub && nameVal) {
+        const hits = candidates.filter(s => !used.has(s.id) && normName(s.recipient) === normName(nameVal));
+        if (hits.length === 1) { sub = hits[0]; via = 'name'; }  // only match by name if it's unambiguous
+      }
+      if (sub && !used.has(sub.id)) {
+        used.add(sub.id);
+        matches.push({ sub, tracking, via });
+      } else {
+        unmatched.push(`${nameVal || '(no name)'}${orderVal ? ` #${orderVal}` : ''} – ${tracking}`);
+      }
+    });
+
+    setPsImport({ matches, unmatched, month });
+  };
+
+  const applyPirateShipImport = async () => {
+    if (!psImport) return;
+    const { matches, month } = psImport;
+    setIsApplyingPs(true);
+    try {
+      let trackingSaved = true;
+      const results = await Promise.all(matches.map(async ({ sub, tracking }) => {
+        const shipped = Array.from(new Set([...(sub.shipped_months || []), month]));
+        const track = { ...(sub.tracking || {}), [month]: tracking };
+        let res = await supabase.from('subscribers').update({ shipped_months: shipped, tracking: track }).eq('id', sub.id);
+        // If the tracking column hasn't been added yet, still mark shipped
+        if (res.error && /tracking/i.test(res.error.message)) {
+          trackingSaved = false;
+          res = await supabase.from('subscribers').update({ shipped_months: shipped }).eq('id', sub.id);
+        }
+        return { sub, shipped, track, ok: !res.error };
+      }));
+
+      const ok = results.filter(r => r.ok);
+      const byId = new Map(ok.map(r => [r.sub.id, r]));
+      setSubscribers(prev => prev.map(s => {
+        const r = byId.get(s.id);
+        return r ? { ...s, shipped_months: r.shipped, tracking: trackingSaved ? r.track : s.tracking } : s;
+      }));
+
+      logAction(
+        "Imported Pirate Ship Results",
+        `Marked ${ok.length} shipped for ${fmt(month)}: ` + ok.map(r => `#${r.sub.order} ${r.sub.recipient}`).join('; '),
+        'shipping'
+      );
+
+      alert(
+        `✅ Marked ${ok.length} subscriber(s) as shipped for ${fmt(month)}.` +
+        (results.length - ok.length > 0 ? `\n${results.length - ok.length} could not be saved.` : '') +
+        (trackingSaved ? '' : `\n\nTracking numbers were NOT saved because the database setup step hasn't been run yet (see lockdown.sql).`)
+      );
+      setPsImport(null);
+    } catch (e: any) {
+      alert("Import error: " + e.message);
+    } finally {
+      setIsApplyingPs(false);
+    }
   };
 
   async function deleteSubscriber(id: string) {
@@ -1509,6 +1633,19 @@ The End of All Music`;
           <span className={cn("badge", sub.delivery)}>{sub.delivery}</span>
           
           <OrderLink order={sub.order} />
+
+          {sub.tracking?.[selectedMonth] && (
+            <a
+              href={`https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(sub.tracking[selectedMonth])}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={e => e.stopPropagation()}
+              title={`USPS tracking: ${sub.tracking[selectedMonth]}`}
+              style={{ fontFamily: "DM Mono,monospace", fontSize: 10, color: "#0284c7", textDecoration: "none", border: "1px solid #bae6fd", background: "#f0f9ff", borderRadius: 4, padding: "2px 6px" }}
+            >
+              📦 …{sub.tracking[selectedMonth].slice(-6)}
+            </a>
+          )}
           
           {sub.delivery === 'ship' && sub.type !== 'monthly' && !isShipped && hasSpecialAttentionOrNotes(sub) && (
             <button
@@ -2035,6 +2172,25 @@ The End of All Music`;
                         const readyCount = pendingAttn.filter(s => selectedAttentionIds.has(s.id)).length;
                         return readyCount > 0 ? `${readyCount} ready` : `${pendingAttn.length} pending`;
                       })()})
+                    </button>
+
+                    <input
+                      ref={psFileRef}
+                      type="file"
+                      accept=".csv,text/csv"
+                      style={{ display: 'none' }}
+                      onChange={e => {
+                        const f = e.target.files?.[0];
+                        if (f) handlePirateShipFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      onClick={() => psFileRef.current?.click()}
+                      style={{ background: "#16a34a", color: "#fff", border: "1px solid #15803d", borderRadius: 6, padding: "6px 12px", fontSize: 11, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontWeight: 700 }}
+                      title="Upload the CSV Pirate Ship gives you after buying labels. You'll see a preview before anything changes."
+                    >
+                      📥 Import Pirate Ship Results
                     </button>
 
                     <button 
@@ -3177,6 +3333,51 @@ The End of All Music`;
           <HowToGuide />
         )}
       </div>
+
+      {/* PIRATE SHIP IMPORT PREVIEW */}
+      {psImport && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+          <div style={{ background: 'var(--surface)', borderRadius: 12, width: '100%', maxWidth: 760, maxHeight: '85vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}>
+            <div style={{ padding: '18px 22px', borderBottom: '1px solid var(--border)' }}>
+              <div style={{ fontWeight: 800, fontSize: 16 }}>Review Pirate Ship Import — {fmt(psImport.month)}</div>
+              <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 4 }}>
+                Nothing has changed yet. Confirming marks these {psImport.matches.length} people as shipped for {fmt(psImport.month)} and saves their tracking numbers. No one else is touched.
+              </div>
+            </div>
+            <div style={{ overflowY: 'auto', padding: '8px 22px' }}>
+              {psImport.matches.length === 0 && (
+                <div style={{ padding: 20, color: 'var(--text3)', fontSize: 13 }}>No rows matched subscribers active in {fmt(psImport.month)}. Check that the right month is selected.</div>
+              )}
+              {psImport.matches.map(({ sub, tracking, via }) => (
+                <div key={sub.id} style={{ display: 'flex', gap: 12, padding: '7px 0', borderBottom: '1px solid var(--border)', fontSize: 12, alignItems: 'center' }}>
+                  <span style={{ fontWeight: 600, minWidth: 170 }}>{sub.recipient}</span>
+                  <span style={{ color: 'var(--text3)' }}>#{sub.order}</span>
+                  <span style={{ fontFamily: 'DM Mono,monospace', fontSize: 11 }}>{tracking}</span>
+                  <span style={{ marginLeft: 'auto', fontSize: 10, color: via === 'name' ? '#b45309' : 'var(--text3)' }}>
+                    {(sub.shipped_months || []).includes(psImport.month) ? 'already shipped · ' : ''}
+                    {via === 'name' ? 'matched by name' : 'matched by order #'}
+                  </span>
+                </div>
+              ))}
+              {psImport.unmatched.length > 0 && (
+                <div style={{ marginTop: 14, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6, padding: 12 }}>
+                  <div style={{ fontWeight: 700, fontSize: 12, color: '#92400e', marginBottom: 6 }}>
+                    {psImport.unmatched.length} row(s) couldn't be matched and will be skipped. Check these by hand:
+                  </div>
+                  {psImport.unmatched.map((u, i) => <div key={i} style={{ fontSize: 11, color: '#b45309' }}>{u}</div>)}
+                </div>
+              )}
+            </div>
+            <div style={{ padding: '14px 22px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button onClick={() => setPsImport(null)} style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', borderRadius: 6, padding: '8px 16px', fontSize: 12, cursor: 'pointer' }}>Cancel</button>
+              <button onClick={applyPirateShipImport} disabled={isApplyingPs || psImport.matches.length === 0}
+                style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: 6, padding: '8px 18px', fontSize: 12, fontWeight: 700, cursor: isApplyingPs ? 'wait' : 'pointer' }}>
+                {isApplyingPs ? 'Saving...' : `Mark ${psImport.matches.length} Shipped`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* DETAIL PANEL - SUBSCRIBER */}
       <div className={cn("detail-panel", detailSub && "open")}>
