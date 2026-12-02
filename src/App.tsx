@@ -479,11 +479,8 @@ function App() {
     }
   };
 
-  // Fetch Data
-  const fetchData = async () => {
-    setLoading(true);
-    
-    // 1. Subscribers
+  // Load subscribers from the database (also used for quiet auto-refresh)
+  const loadSubscribers = async () => {
     const { data: subData } = await supabase
       .from('subscribers')
       .select('*')
@@ -510,6 +507,16 @@ function App() {
         address_override: s.address_override || null
       })));
     }
+    return subData;
+  };
+
+  // Fetch Data
+  const fetchData = async () => {
+    setLoading(true);
+    
+    // 1. Subscribers
+    const subData = await loadSubscribers();
+    if (subData) saveDailySnapshot(subData);
 
     // 2. Catalog
     const { data: catData } = await supabase.from('catalog').select('*');
@@ -581,6 +588,68 @@ function App() {
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Keep computers in sync: quietly reload subscribers every minute and when you come back to the tab
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) loadSubscribers(); };
+    const timer = setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
+  }, []);
+
+  // ── Daily backup of shipped status (kept 14 days, stored in app_config) ──
+  const [snapshotKeys, setSnapshotKeys] = useState<string[]>([]);
+  const [restoreKey, setRestoreKey] = useState('');
+  const [restorePreview, setRestorePreview] = useState<{ month: string; changes: { sub: Subscriber; toShipped: boolean }[] } | null>(null);
+
+  const saveDailySnapshot = async (rows: any[]) => {
+    const { data } = await supabase.from('app_config').select('key').like('key', 'snapshot_%');
+    if (!data) return;
+    let keys = data.map(k => k.key as string);
+    const todayKey = `snapshot_${new Date().toLocaleDateString('en-CA')}`; // YYYY-MM-DD local
+    if (!keys.includes(todayKey)) {
+      const value = JSON.stringify(Object.fromEntries(rows.map(r => [r.id, r.shipped_months || []])));
+      const { error } = await supabase.from('app_config').upsert({ key: todayKey, value });
+      if (!error) keys.push(todayKey);
+    }
+    keys.sort().reverse();
+    const old = keys.slice(14);
+    if (old.length) await supabase.from('app_config').delete().in('key', old);
+    keys = keys.slice(0, 14);
+    setSnapshotKeys(keys);
+    setRestoreKey(k => k || keys[0] || '');
+  };
+
+  const previewRestore = async () => {
+    if (!restoreKey) return;
+    const { data } = await supabase.from('app_config').select('value').eq('key', restoreKey).single();
+    if (!data) { alert("Couldn't load that backup."); return; }
+    const snap: Record<string, string[]> = JSON.parse(data.value);
+    const month = selectedMonth;
+    const changes = subscribers
+      .filter(s => s.id in snap)
+      .map(s => ({ sub: s, was: snap[s.id].includes(month), now: (s.shipped_months || []).includes(month) }))
+      .filter(x => x.was !== x.now)
+      .map(x => ({ sub: x.sub, toShipped: x.was }));
+    setRestorePreview({ month, changes });
+  };
+
+  const applyRestore = async () => {
+    if (!restorePreview) return;
+    const { month, changes } = restorePreview;
+    if (!confirm(`Restore ${changes.length} subscriber(s) for ${fmt(month)} to how they were on ${restoreKey.replace('snapshot_', '')}?`)) return;
+    const updates = changes.map(({ sub, toShipped }) => {
+      const cur = sub.shipped_months || [];
+      const next = toShipped ? Array.from(new Set([...cur, month])) : cur.filter(m => m !== month);
+      return { sub, next };
+    });
+    await Promise.all(updates.map(u => supabase.from('subscribers').update({ shipped_months: u.next }).eq('id', u.sub.id)));
+    const map = new Map(updates.map(u => [u.sub.id, u.next]));
+    setSubscribers(prev => prev.map(s => map.has(s.id) ? { ...s, shipped_months: map.get(s.id)! } : s));
+    logAction("Restored Shipped Status", `Restored ${changes.length} for ${fmt(month)} from backup ${restoreKey.replace('snapshot_', '')}`, 'shipping');
+    setRestorePreview(null);
+    alert(`✅ Restored ${changes.length} subscriber(s).`);
+  };
 
   const m = selectedMonth;
 
@@ -766,6 +835,17 @@ function App() {
 
   const getRenewalList = (month: string) =>
     subscribers.filter(s => s.type !== 'monthly' && s.end === month);
+
+  // Renewed = another subscription for the same person (email or name) that starts after this one ends
+  const hasRenewed = (s: Subscriber) => {
+    const email = (s.billingEmail || '').trim().toLowerCase();
+    const name = normName(s.billing || s.recipient);
+    return subscribers.some(o =>
+      o.id !== s.id && s.end && o.start > s.end &&
+      ((email && (o.billingEmail || '').trim().toLowerCase() === email) ||
+       (name && normName(o.billing || o.recipient) === name))
+    );
+  };
 
   const getRenewalEmails = (list: Subscriber[]) =>
     Array.from(new Set(
@@ -2678,8 +2758,10 @@ The End of All Music`;
             {/* ── RENEWAL OUTREACH ── */}
             {(() => {
               const list = getRenewalList(renewalMonth);
-              const emails = getRenewalEmails(list);
-              const missingEmail = list.length - list.filter(s => (s.billingEmail || s.recipientEmail || '').includes('@')).length;
+              const renewedIds = new Set(list.filter(hasRenewed).map(s => s.id));
+              const toEmail = list.filter(s => !renewedIds.has(s.id));
+              const emails = getRenewalEmails(toEmail);
+              const missingEmail = toEmail.length - toEmail.filter(s => (s.billingEmail || s.recipientEmail || '').includes('@')).length;
               const { subject, body } = getRenewalMessage(renewalMonth);
               const cur = getCurrentMonth();
               const pills = [
@@ -2729,9 +2811,15 @@ The End of All Music`;
                           {missingEmail} subscriber(s) have no email on file and must be contacted another way.
                         </div>
                       )}
+                      <div style={{ fontSize: 11, color: "var(--text2)", marginBottom: 8 }}>
+                        <strong style={{ color: "var(--green)" }}>{renewedIds.size} renewed</strong> · {toEmail.length} not yet. The email only goes to the {toEmail.length} who haven't renewed.
+                      </div>
                       <div style={{ fontSize: 12, borderTop: "1px solid var(--border)" }}>
                         {list.map(s => (
-                          <div key={s.id} style={{ display: "flex", gap: 12, padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
+                          <div key={s.id} style={{ display: "flex", gap: 12, padding: "6px 0", borderBottom: "1px solid var(--border)", opacity: renewedIds.has(s.id) ? 0.6 : 1 }}>
+                            <span style={{ fontSize: 10, fontWeight: 700, minWidth: 70, color: renewedIds.has(s.id) ? "var(--green)" : "#b45309" }}>
+                              {renewedIds.has(s.id) ? "✓ Renewed" : "Not yet"}
+                            </span>
                             <span style={{ fontWeight: 600, minWidth: 180 }}>{s.recipient}{s.recipient !== s.billing ? ` (gift from ${s.billing})` : ''}</span>
                             <span style={{ color: "var(--text3)" }}>{s.billingEmail || s.recipientEmail || 'no email'}</span>
                             <span style={{ color: "var(--text3)", marginLeft: "auto" }}>{s.type} · {fmt(s.start)} → {fmt(s.end)}</span>
@@ -3330,6 +3418,47 @@ The End of All Music`;
                 </button>
               </div>
               
+              <div style={{ marginTop: 16, marginBottom: 20, padding: 16, background: "var(--surface2)", borderRadius: 8, border: "1px solid var(--border2)" }}>
+                <strong style={{ fontSize: 13 }}>🛟 Daily Backups of Shipped Status</strong>
+                <p style={{ fontSize: 12, color: "var(--text2)", margin: "6px 0 12px" }}>
+                  The app saves who's checked off as shipped the first time it's opened each day (last 14 days).
+                  If boxes get checked or unchecked by mistake, restore {fmt(selectedMonth)} to an earlier day.
+                  You'll see exactly who changes before anything is saved.
+                </p>
+                {snapshotKeys.length === 0 ? (
+                  <div style={{ fontSize: 11, color: "var(--text3)" }}>No backups yet. The first one is saved the next time the app loads.</div>
+                ) : (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <select className="form-select" value={restoreKey} onChange={e => { setRestoreKey(e.target.value); setRestorePreview(null); }} style={{ width: 'auto' }}>
+                      {snapshotKeys.map(k => <option key={k} value={k}>{new Date(k.replace('snapshot_', '') + 'T12:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</option>)}
+                    </select>
+                    <button type="button" className="submit-btn" style={{ width: 'auto', padding: '8px 14px', fontSize: 11, background: 'var(--text3)' }} onClick={previewRestore}>
+                      Preview Restore for {fmt(selectedMonth)}
+                    </button>
+                  </div>
+                )}
+                {restorePreview && (
+                  <div style={{ marginTop: 12, background: '#fff', border: '1px solid var(--border)', borderRadius: 6, padding: 12 }}>
+                    {restorePreview.changes.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--text3)' }}>Nothing to restore. {fmt(restorePreview.month)} matches that backup exactly.</div>
+                    ) : (
+                      <>
+                        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>{restorePreview.changes.length} change(s):</div>
+                        <div style={{ maxHeight: 200, overflowY: 'auto', fontSize: 11 }}>
+                          {restorePreview.changes.map(c => (
+                            <div key={c.sub.id}>{c.toShipped ? '☑ re-check' : '☐ uncheck'} — {c.sub.recipient} (#{c.sub.order})</div>
+                          ))}
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                          <button type="button" className="submit-btn" style={{ width: 'auto', padding: '6px 14px', fontSize: 11, background: '#16a34a' }} onClick={applyRestore}>Restore These</button>
+                          <button type="button" className="submit-btn" style={{ width: 'auto', padding: '6px 14px', fontSize: 11, background: 'var(--text3)' }} onClick={() => setRestorePreview(null)}>Cancel</button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <SupabaseMigration />
 
               <div style={{ marginTop: 24, padding: 16, background: "var(--surface2)", borderRadius: 8, border: "1px solid var(--border)" }}>
