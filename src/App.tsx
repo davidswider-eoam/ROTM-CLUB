@@ -800,6 +800,23 @@ The End of All Music`;
     alert(`Copied ${label} to clipboard.`);
   };
 
+  // ── Address override ──
+  const saveAddressOverride = async (sub: Subscriber, addr: Subscriber['address_override']) => {
+    const { error } = await supabase.from('subscribers').update({ address_override: addr }).eq('id', sub.id);
+    if (error) {
+      alert(/address_override/i.test(error.message)
+        ? "Couldn't save: the database setup step hasn't been run yet. Run lockdown.sql in Supabase first."
+        : "Couldn't save address: " + error.message);
+      return;
+    }
+    setSubscribers(prev => prev.map(s => s.id === sub.id ? { ...s, address_override: addr } : s));
+    setDetailSub(prev => prev && prev.id === sub.id ? { ...prev, address_override: addr } : prev);
+    logAction(addr ? "Address Override Set" : "Address Override Cleared",
+      addr ? `${sub.recipient} (#${sub.order}) → ${addr.street1}, ${addr.city}, ${addr.state} ${addr.zip}` : `${sub.recipient} (#${sub.order}) back to BigCommerce address`,
+      'subscriber');
+    alert(addr ? "Address saved. Exports will use it." : "Override cleared.");
+  };
+
   // ── Pirate Ship results import ──
   // Reads the CSV Pirate Ship gives you after buying labels, matches each row to a
   // subscriber, shows a preview, and only then marks them shipped + saves tracking.
@@ -1279,7 +1296,12 @@ The End of All Music`;
       // 5. Generate rows
       const rows = toExport.map(s => {
         const rawOrder = s.order || "";
-        const addr = bcAddresses[rawOrder] || bcAddresses[rawOrder.replace("#", "")] || {};
+        const ov = s.address_override;
+        // An address override (set in the subscriber panel) wins over BigCommerce
+        const [ovFirst, ...ovRest] = (ov?.name || '').split(' ');
+        const addr = ov
+          ? { first_name: ovFirst, last_name: ovRest.join(' '), street_1: ov.street1, street_2: ov.street2 || '', city: ov.city, state: ov.state, zip: ov.zip, country: ov.country || 'US' }
+          : (bcAddresses[rawOrder] || bcAddresses[rawOrder.replace("#", "")] || {});
         
         const fullName = addr.first_name 
           ? `${addr.first_name} ${addr.last_name || ''}`.trim() 
@@ -3480,6 +3502,52 @@ The End of All Music`;
                 >
                   Save Monthly Note
                 </button>
+              </div>
+
+              {/* Ship-To Address Override */}
+              <div key={`addr-${detailSub.id}`} style={{ marginTop: 24 }}>
+                <div className="detail-section-label" style={{ color: "#0369a1" }}>Ship-To Address Override</div>
+                <div style={{ fontSize: 10, color: "var(--text3)", marginBottom: 8 }}>
+                  {detailSub.address_override
+                    ? "✓ Pirate Ship exports use this address instead of BigCommerce's. Clear it when they no longer need it."
+                    : "Leave blank to use the BigCommerce address. Fill in when someone asks to ship somewhere else."}
+                </div>
+                {(['name', 'street1', 'street2', 'city', 'state', 'zip'] as const).map(f => (
+                  <input
+                    key={f}
+                    id={`ovr-${f}-${detailSub.id}`}
+                    className="form-input"
+                    defaultValue={(detailSub.address_override as any)?.[f] || ''}
+                    placeholder={{ name: 'Recipient name', street1: 'Street address', street2: 'Apt / Suite (optional)', city: 'City', state: 'State (e.g. MS)', zip: 'ZIP' }[f]}
+                    style={{ width: '100%', boxSizing: 'border-box', fontSize: 11, marginBottom: 6, borderColor: detailSub.address_override ? '#7dd3fc' : undefined }}
+                  />
+                ))}
+                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                  <button
+                    className="submit-btn"
+                    style={{ flex: 1, padding: '6px 12px', fontSize: 11, background: "#0284c7" }}
+                    onClick={() => {
+                      const v = (f: string) => ((document.getElementById(`ovr-${f}-${detailSub.id}`) as HTMLInputElement)?.value || '').trim();
+                      const addr = { name: v('name'), street1: v('street1'), street2: v('street2'), city: v('city'), state: v('state'), zip: v('zip'), country: 'US' };
+                      if (!addr.name || !addr.street1 || !addr.city || !addr.state || !addr.zip) {
+                        alert("Please fill in name, street, city, state, and ZIP.");
+                        return;
+                      }
+                      saveAddressOverride(detailSub, addr);
+                    }}
+                  >
+                    Save Address
+                  </button>
+                  {detailSub.address_override && (
+                    <button
+                      className="submit-btn"
+                      style={{ padding: '6px 12px', fontSize: 11, background: "var(--text3)" }}
+                      onClick={() => { if (confirm("Clear the override and go back to the BigCommerce address?")) saveAddressOverride(detailSub, null); }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
