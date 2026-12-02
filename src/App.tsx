@@ -31,7 +31,7 @@ import './App.css';
 import { MONTHS } from './constants';
 import { MUSIC_QUOTES } from './quotes';
 import type { Subscriber, Catalog, HistoryEntry, SubscriptionType, DeliveryMethod } from './types';
-import { isActiveForMonth, isNewThisMonth, isLapsingThisMonth, statusFor, fmt, getCurrentMonth, getDaysUntilRenewal, calculateEndMonth } from './utils';
+import { isActiveForMonth, isNewThisMonth, isLapsingThisMonth, statusFor, fmt, getCurrentMonth, getDaysUntilRenewal, calculateEndMonth, addMonthsToYm } from './utils';
 import MonthSelector from './MonthSelector';
 import HowToGuide from './HowToGuide';
 import logo from './assets/logo.png';
@@ -705,6 +705,98 @@ function App() {
       category
     });
   }
+
+  // ── End-date audit: fixed-term subs whose end month doesn't match their length ──
+  // e.g. a 12-month sub starting 2025-12 should end 2026-11, not 2026-12.
+  const endDateMismatches = subscribers
+    .filter(s => s.type !== 'monthly' && s.start && s.end)
+    .map(s => ({ sub: s, correctEnd: calculateEndMonth(s.start, s.type) as string }))
+    .filter(x => x.correctEnd && x.correctEnd !== x.sub.end)
+    .sort((a, b) => (a.sub.end || '').localeCompare(b.sub.end || ''));
+
+  const [showEndFix, setShowEndFix] = useState(false);
+  const [endFixSelected, setEndFixSelected] = useState<Set<string>>(new Set());
+  const [isFixingEnds, setIsFixingEnds] = useState(false);
+
+  const openEndFix = () => {
+    setEndFixSelected(new Set(endDateMismatches.map(x => x.sub.id)));
+    setShowEndFix(true);
+  };
+
+  const applyEndFix = async () => {
+    const chosen = endDateMismatches.filter(x => endFixSelected.has(x.sub.id));
+    if (chosen.length === 0) return;
+    if (!confirm(`Update the end month for ${chosen.length} subscriber(s)?\n\nOnly the end month changes. Shipping history and notes are untouched.`)) return;
+
+    setIsFixingEnds(true);
+    try {
+      const results = await Promise.all(chosen.map(x =>
+        supabase.from('subscribers').update({ end_month: x.correctEnd }).eq('id', x.sub.id)
+      ));
+      const okIds = new Set(chosen.filter((_, i) => !results[i].error).map(x => x.sub.id));
+      const fixed = chosen.filter(x => okIds.has(x.sub.id));
+      const newEnds = new Map(fixed.map(x => [x.sub.id, x.correctEnd]));
+
+      setSubscribers(prev => prev.map(s => newEnds.has(s.id) ? { ...s, end: newEnds.get(s.id)! } : s));
+
+      // Record old → new values in History so any change can be reversed by hand
+      logAction(
+        "Fixed End Dates",
+        `Corrected ${fixed.length} end month(s): ` +
+          fixed.map(x => `#${x.sub.order} ${x.sub.recipient}: ${fmt(x.sub.end)} → ${fmt(x.correctEnd)}`).join('; '),
+        'subscriber'
+      );
+
+      const failed = chosen.length - fixed.length;
+      alert(failed > 0
+        ? `Fixed ${fixed.length}. ${failed} could not be saved. Please try again.`
+        : `✅ Fixed ${fixed.length} end date(s). The old values are saved in the History tab.`);
+      setShowEndFix(false);
+    } catch (e: any) {
+      alert("Error fixing end dates: " + e.message);
+    } finally {
+      setIsFixingEnds(false);
+    }
+  };
+
+  // ── Renewal outreach ──
+  const [renewalMonth, setRenewalMonth] = useState<string>(() => getCurrentMonth());
+
+  const getRenewalList = (month: string) =>
+    subscribers.filter(s => s.type !== 'monthly' && s.end === month);
+
+  const getRenewalEmails = (list: Subscriber[]) =>
+    Array.from(new Set(
+      list.map(s => (s.billingEmail || s.recipientEmail || '').trim().toLowerCase())
+        .filter(e => e.includes('@'))
+    ));
+
+  const getRenewalMessage = (month: string) => {
+    const link = renewalUrl || '[add your renewal link in Settings]';
+    const isPast = month < getCurrentMonth();
+    const subject = "Your Record of the Month Club subscription is wrapping up";
+    const body =
+`Hi there,
+
+Thank you for being part of The End of All Music's Record of the Month Club!
+
+${isPast
+  ? `Your subscription's final record shipped in ${fmt(month)}, and we'd love to have you back.`
+  : `Your subscription's final record ships in ${fmt(month)}. Don't miss what's coming next.`}
+
+Renew here: ${link}
+
+If you have any questions, just reply to this email.
+
+Thanks for supporting independent record stores!
+The End of All Music`;
+    return { subject, body };
+  };
+
+  const copyText = async (text: string, label: string) => {
+    await navigator.clipboard.writeText(text);
+    alert(`Copied ${label} to clipboard.`);
+  };
 
   async function deleteSubscriber(id: string) {
     if (!confirm("Are you sure you want to permanently remove this subscriber? This cannot be undone.")) return;
@@ -2323,6 +2415,156 @@ function App() {
                 </button>
               </div>
             </div>
+
+            {/* ── END-DATE FIX ── */}
+            {endDateMismatches.length > 0 && (
+              <div style={{ margin: "16px 24px 0", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 8, padding: "14px 18px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: 13, color: "#991b1b" }}>
+                      ⚠️ {endDateMismatches.length} subscription(s) have the wrong end month
+                    </div>
+                    <div style={{ fontSize: 11, color: "#b91c1c", marginTop: 2 }}>
+                      Their end month doesn't match their length (e.g. a 12-month sub set to 13 months). Review before anything is saved.
+                    </div>
+                  </div>
+                  {!showEndFix && (
+                    <button onClick={openEndFix} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 6, padding: "8px 16px", fontSize: 11, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>
+                      Review & Fix
+                    </button>
+                  )}
+                </div>
+
+                {showEndFix && (
+                  <div style={{ marginTop: 14, background: "#fff", border: "1px solid #fecaca", borderRadius: 6, maxHeight: 420, overflowY: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                      <thead>
+                        <tr style={{ background: "#fef2f2", textAlign: "left", position: "sticky", top: 0 }}>
+                          <th style={{ padding: 8 }}>
+                            <input type="checkbox"
+                              checked={endFixSelected.size === endDateMismatches.length}
+                              onChange={e => setEndFixSelected(e.target.checked ? new Set(endDateMismatches.map(x => x.sub.id)) : new Set())} />
+                          </th>
+                          <th style={{ padding: 8 }}>Subscriber</th>
+                          <th style={{ padding: 8 }}>Order</th>
+                          <th style={{ padding: 8 }}>Type</th>
+                          <th style={{ padding: 8 }}>Start</th>
+                          <th style={{ padding: 8 }}>Current End</th>
+                          <th style={{ padding: 8 }}>Correct End</th>
+                          <th style={{ padding: 8 }}>Note</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {endDateMismatches.map(({ sub, correctEnd }) => {
+                          // Flag if they were already marked shipped for a month past the correct end
+                          const shippedPast = (sub.shipped_months || []).filter(m => m > correctEnd);
+                          return (
+                            <tr key={sub.id} style={{ borderTop: "1px solid #fee2e2" }}>
+                              <td style={{ padding: 8 }}>
+                                <input type="checkbox" checked={endFixSelected.has(sub.id)}
+                                  onChange={() => setEndFixSelected(prev => {
+                                    const n = new Set(prev); n.has(sub.id) ? n.delete(sub.id) : n.add(sub.id); return n;
+                                  })} />
+                              </td>
+                              <td style={{ padding: 8, fontWeight: 600 }}>{sub.recipient}</td>
+                              <td style={{ padding: 8 }}>#{sub.order}</td>
+                              <td style={{ padding: 8 }}>{sub.type}</td>
+                              <td style={{ padding: 8 }}>{fmt(sub.start)}</td>
+                              <td style={{ padding: 8, color: "#b91c1c", textDecoration: "line-through" }}>{fmt(sub.end)}</td>
+                              <td style={{ padding: 8, color: "var(--green)", fontWeight: 700 }}>{fmt(correctEnd)}</td>
+                              <td style={{ padding: 8, fontSize: 11, color: "#b45309" }}>
+                                {shippedPast.length > 0 ? `Already marked shipped for ${shippedPast.map(fmt).join(', ')}` : ''}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, padding: 12, borderTop: "1px solid #fecaca", position: "sticky", bottom: 0, background: "#fff" }}>
+                      <span style={{ fontSize: 11, color: "var(--text3)", marginRight: "auto", alignSelf: "center" }}>
+                        Uncheck anyone who should keep their current end month (e.g. a comped bonus month).
+                      </span>
+                      <button onClick={() => setShowEndFix(false)} style={{ background: "var(--surface2)", border: "1px solid var(--border2)", borderRadius: 6, padding: "8px 14px", fontSize: 11, cursor: "pointer" }}>
+                        Cancel
+                      </button>
+                      <button onClick={applyEndFix} disabled={isFixingEnds || endFixSelected.size === 0}
+                        style={{ background: "#16a34a", color: "#fff", border: "none", borderRadius: 6, padding: "8px 16px", fontSize: 11, fontWeight: 700, cursor: isFixingEnds ? "wait" : "pointer" }}>
+                        {isFixingEnds ? "Saving..." : `Fix ${endFixSelected.size} Selected`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ── RENEWAL OUTREACH ── */}
+            {(() => {
+              const list = getRenewalList(renewalMonth);
+              const emails = getRenewalEmails(list);
+              const missingEmail = list.length - list.filter(s => (s.billingEmail || s.recipientEmail || '').includes('@')).length;
+              const { subject, body } = getRenewalMessage(renewalMonth);
+              const cur = getCurrentMonth();
+              const pills = [
+                { label: 'Ended Last Month', value: addMonthsToYm(cur, -1) },
+                { label: 'Ending This Month', value: cur },
+                { label: 'Ending Next Month', value: addMonthsToYm(cur, 1) },
+              ];
+              const btn: React.CSSProperties = { background: "var(--surface2)", border: "1px solid var(--border2)", borderRadius: 6, padding: "7px 12px", fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: "var(--font-mono)" };
+              return (
+                <div style={{ margin: "16px 24px", border: "1px solid var(--border)", borderRadius: 8, padding: "16px 18px", background: "var(--surface)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: 14 }}>📧 Renewal Outreach</div>
+                      <div style={{ fontSize: 11, color: "var(--text3)", fontFamily: "DM Mono,monospace", marginTop: 2 }}>
+                        Email fixed-term subscribers whose last record ships in {fmt(renewalMonth)}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {pills.map(p => (
+                        <button key={p.value} onClick={() => setRenewalMonth(p.value)}
+                          style={{ ...btn, background: renewalMonth === p.value ? "var(--text)" : "var(--surface2)", color: renewalMonth === p.value ? "#fff" : "var(--text2)" }}>
+                          {p.label} ({getRenewalList(p.value).length})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {list.length === 0 ? (
+                    <div style={{ padding: "20px 0 4px", fontSize: 12, color: "var(--text3)" }}>No subscriptions end in {fmt(renewalMonth)}.</div>
+                  ) : (
+                    <>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0" }}>
+                        <a href={`mailto:?bcc=${encodeURIComponent(emails.join(','))}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`}
+                          style={{ ...btn, background: "#0284c7", color: "#fff", border: "none", textDecoration: "none" }}>
+                          ✉️ Open Email (BCC all {emails.length})
+                        </a>
+                        <button style={btn} onClick={() => copyText(emails.join(', '), `${emails.length} emails`)}>Copy Emails</button>
+                        <button style={btn} onClick={() => copyText(`Subject: ${subject}\n\n${body}`, 'email message')}>Copy Message</button>
+                      </div>
+                      {!renewalUrl && (
+                        <div style={{ fontSize: 11, color: "#b45309", marginBottom: 10 }}>
+                          Tip: add your renewal product link in Settings so it's filled into the message automatically.
+                        </div>
+                      )}
+                      {missingEmail > 0 && (
+                        <div style={{ fontSize: 11, color: "#b91c1c", marginBottom: 10 }}>
+                          {missingEmail} subscriber(s) have no email on file and must be contacted another way.
+                        </div>
+                      )}
+                      <div style={{ fontSize: 12, borderTop: "1px solid var(--border)" }}>
+                        {list.map(s => (
+                          <div key={s.id} style={{ display: "flex", gap: 12, padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
+                            <span style={{ fontWeight: 600, minWidth: 180 }}>{s.recipient}{s.recipient !== s.billing ? ` (gift from ${s.billing})` : ''}</span>
+                            <span style={{ color: "var(--text3)" }}>{s.billingEmail || s.recipientEmail || 'no email'}</span>
+                            <span style={{ color: "var(--text3)", marginLeft: "auto" }}>{s.type} · {fmt(s.start)} → {fmt(s.end)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {(() => {
               const needsAttention = subscribers.filter(s => 
