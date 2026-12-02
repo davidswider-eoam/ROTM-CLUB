@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { supabase } from './supabase'
-import { Sparkles, Loader2, KeyRound, UserPlus, LogIn } from 'lucide-react'
+import { Sparkles, Loader2, KeyRound, LogIn } from 'lucide-react'
 import logo from './assets/logo.png'
 
 export default function Login() {
-  const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin')
+  const [mode, setMode] = useState<'signin' | 'reset'>('signin')
   const [loading, setLoading] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -24,17 +24,6 @@ export default function Login() {
           password,
         })
         if (error) throw error
-      } else if (mode === 'signup') {
-        const { error, data } = await supabase.auth.signUp({
-          email,
-          password,
-        })
-        if (error) throw error
-        if (data.session) {
-          setMessage("Account created and signed in successfully!")
-        } else {
-          setMessage("Account created! Check your email to confirm registration if required.")
-        }
       } else if (mode === 'reset') {
         const { error } = await supabase.auth.resetPasswordForEmail(email, {
           redirectTo: window.location.origin,
@@ -98,28 +87,6 @@ export default function Login() {
             onClick={() => { setMode('signin'); setError(null); setMessage(null); }}
           >
             <LogIn size={12} /> Sign In
-          </button>
-
-          <button
-            type="button"
-            className="filter-btn"
-            style={{
-              flex: 1,
-              fontSize: 11,
-              padding: '6px 8px',
-              border: 'none',
-              background: mode === 'signup' ? 'var(--surface2)' : 'transparent',
-              color: mode === 'signup' ? 'var(--text)' : 'var(--text3)',
-              borderRadius: 6,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 4
-            }}
-            onClick={() => { setMode('signup'); setError(null); setMessage(null); }}
-          >
-            <UserPlus size={12} /> Sign Up
           </button>
 
           <button
@@ -212,8 +179,6 @@ export default function Login() {
               <Loader2 className="animate-spin" size={16} />
             ) : mode === 'signin' ? (
               'Sign In'
-            ) : mode === 'signup' ? (
-              'Create Account'
             ) : (
               'Send Password Reset Link'
             )}
