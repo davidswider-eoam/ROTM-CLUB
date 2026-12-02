@@ -69,7 +69,17 @@ const sections: { icon: string; title: string; when: string; steps: string[] }[]
     steps: [
       'Settings → Daily Backups → pick an earlier day → Preview → Restore.',
       'The History tab shows every change and who made it.',
-      'New staff login: ask the owner. There is no public sign-up.',
+    ],
+  },
+  {
+    icon: '👤',
+    title: 'Staff logins (owner only)',
+    when: 'There is no public sign-up. Only the owner can add people.',
+    steps: [
+      'Add: open supabase.com/dashboard/project/vnudfpwwjzyuodomouiz/auth/users → Add user → Create new user.',
+      'Enter their email and a password, leave "Auto Confirm User" checked → Create user.',
+      'Give them the email and password. They can change it with "Reset" on the login screen.',
+      'Remove: same page → ⋯ next to their name → Delete user. Do this the day someone leaves.',
     ],
   },
 ];
